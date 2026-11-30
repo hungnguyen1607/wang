@@ -30,6 +30,7 @@ dirs.workspace = true
 reqwest.workspace = true
 toml_edit = "0.22"
 qrcode = { version = "0.14", default-features = false }
+wang-voice = { version = "0.1.0", path = "../wang-voice" }
 
 [dev-dependencies]
 toml.workspace = true

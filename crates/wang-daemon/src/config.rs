@@ -21,6 +21,8 @@ pub struct Config {
     pub vm: VmConfig,
     pub local: LocalConfig,
     pub mcp: McpConfig,
+    /// Other MCP servers wang uses as tools (`wang mcp add`).
+    pub mcp_servers: std::collections::BTreeMap<String, crate::mcp_client::ServerCfg>,
     pub orchestration: OrchestrationConfig,
     pub persona: PersonaConfig,
 }
@@ -553,11 +555,13 @@ pub struct AgentCfg {
     pub compact_at_tokens: u64,
     /// User turns kept word-for-word after summarizing.
     pub compact_keep_turns: usize,
+    /// Conversations are saved and survive restarts; ones idle this long are forgotten (0 = don't save).
+    pub keep_history_days: u32,
 }
 
 impl Default for AgentCfg {
     fn default() -> Self {
-        Self { max_steps: 20, workdir: "~".into(), tool_output_cap: 12_000, loop_fail_limit: 3, loop_repeat_limit: 5, budget_usd: 0.25, compact_at_tokens: 60_000, compact_keep_turns: 2 }
+        Self { max_steps: 20, workdir: "~".into(), tool_output_cap: 12_000, loop_fail_limit: 3, loop_repeat_limit: 5, budget_usd: 0.25, compact_at_tokens: 60_000, compact_keep_turns: 2, keep_history_days: 30 }
     }
 }
 
@@ -577,109 +581,10 @@ impl Default for NtfyCfg {
     }
 }
 
-pub const EXAMPLE_CONFIG: &str = r#"# wang config — ~/.config/wang/config.toml
-# API keys live in ~/.config/wang/.env, not here.
+/// The commented config `wang init` writes (`crates/wang-daemon/config.example.toml`).
+pub const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
 
-[persona]
-name = "wang"                            # what it calls itself (also the voice wake word), e.g. "Jarvis"
-# user_name = "Hung"                     # what it calls you
-# style = "calm, dry wit, brief; calls me sir"
-# spoken_style = ""                      # how read-aloud replies sound (empty = short plain sentences)
-
-[model]
-provider = "openrouter"                  # openrouter | anthropic | deepseek | openai, or your own subscription:
-                                         # claude-code (Claude Pro/Max via Claude Code) | codex (ChatGPT via Codex CLI)
-model = "anthropic/claude-haiku-5.5"     # cheap default; strong option: "anthropic/claude-opus-5.5"
-max_tokens = 16000
-# reasoning_effort = "low"               # openrouter: none | minimal | low | medium | high | xhigh | max
-# base_url = "http://127.0.0.1:8787"     # token proxy (M6) or fake model server (M5)
-
-[agent]
-max_steps = 20
-workdir = "~"
-tool_output_cap = 12000                  # chars; longer tool outputs keep head + tail
-loop_fail_limit = 3                      # same call failing this often aborts the task (+ ntfy alert)
-loop_repeat_limit = 5                    # same call made this often aborts the task
-budget_usd = 0.25                        # per task; when reached, wang pauses and asks (0 = no budget)
-compact_at_tokens = 60000                # summarize older history past this prompt size (0 = never)
-compact_keep_turns = 2                   # recent user turns kept word-for-word
-
-[approvals]
-enabled = true                           # privileged shell commands (write paths / network) ask first
-timeout = "10m"                          # no answer = denied
-
-[routing]                                # main model for step 1, cheap model for later steps
-enabled = false                          # turn on only if `wang eval --routing` shows success holds
-cheap_model = "anthropic/claude-haiku-5.5"
-
-[memory]
-enabled = true                           # facts in ~/.local/share/wang/memory.md (plain Markdown, edit freely)
-
-[sandbox]                                # shell and read_file run in wang-jail
-enabled = true
-read = ["~"]                             # visible read-only; secrets (~/.ssh, keys, tokens, browser profiles) always hidden
-write = []                               # visible read-write, e.g. ["~/notes"]
-overlay = []                             # copy-on-write: writes are discarded after each command
-hide = []                                # extra paths to hide
-domains = []                             # shell network allow-list, e.g. ["api.github.com", "*.pypi.org"]; empty = none
-memory = "512M"
-cpus = 1.0
-pids = 128
-
-[web_fetch]
-domains = ["*"]                          # allow-list; private/local addresses are refused unless listed exactly
-allow_private = false
-
-[browser]                                # headless Chrome for the browser tool, each in its own jail
-enabled = true
-binary = ""                              # empty = find one (`npx playwright install chromium-headless-shell`)
-domains = ["*"]                          # what pages may load; private/local addresses need an exact entry
-memory = "1G"                            # RAM cap per browser
-max_browsers = 2                         # at once (one per conversation); idle ones close after idle_timeout
-idle_timeout = "5m"
-
-[desktop]                                # open apps and use their windows (read, click, type); screenshots + keys after `wang setup screen`
-enabled = true                           # chat/mail/browser/settings apps: acting as you asks first, like signed-in sites
-
-[vm]                                     # Firecracker micro-VMs; run `wang vm setup` once
-enabled = true
-vcpus = 2
-memory = "512M"                          # guest RAM per VM
-domains = ["*"]                          # guest network via wang's egress proxy; [] = none
-max_vms = 8
-
-[local]                                  # small local model for history summaries ($0); `wang local setup` once
-enabled = false                          # off: slow on CPU and less accurate than the main model (bench/m9-local.md)
-threads = 4
-context = 16384                          # longer histories are summarized by the main model
-memory = "3G"
-
-[orchestration]                          # multi-part tasks: planner → worker agents per step → checker → answer
-enabled = true                           # `/plan <task>` always plans
-max_parallel = 2                         # worker agents at once
-approve_plan = false                     # true = show the plan and wait for your OK first
-
-[mcp]                                    # `wang mcp` for Claude Code / Claude Desktop
-allow_privileged = false                 # true = shell may write/use the network, approved only by Claude's prompt
-
-[telegram]                               # bot token: TELEGRAM_BOT_TOKEN in .env (from @BotFather)
-allowed_user_ids = []                    # your numeric id; message the bot once and it's printed in the log
-stream = true                            # edit the reply live as it's written
-alerts = true                            # alerts + Approve/Deny buttons for every session go to Telegram too
-
-[proactive]                              # wang checks in by itself: "ping me about important email", "remind me before meetings"
-enabled = true                           # (only watches you ask for; they read through the signed-in browser, never act)
-quiet_hours = "23:00-08:00"              # no pings then (meeting reminders still come); /quiet 2h on Telegram pauses them
-max_pings_per_day = 8
-remind_before = "15m"                    # calendar reminders this long before each event
-
-[ntfy]
-server = "https://ntfy.sh"
-topic = ""                               # empty = alerts off; use a long random name on ntfy.sh
-# access token (optional): NTFY_TOKEN in .env
-"#;
-
-pub const EXAMPLE_ENV: &str = "# wang secrets — keep this file chmod 600\nOPENROUTER_API_KEY=\n# ANTHROPIC_API_KEY=\n# NTFY_TOKEN=\n# TELEGRAM_BOT_TOKEN=\n";
+pub const EXAMPLE_ENV: &str = "# wang secrets — keep this file chmod 600\nOPENROUTER_API_KEY=\n# ANTHROPIC_API_KEY=\n# NTFY_TOKEN=\n# TELEGRAM_BOT_TOKEN=\n# CALENDAR_ICS_URL=   # private iCal link: calendar reminders + brief without the browser\n";
 
 fn config_dir() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("wang")
@@ -728,10 +633,19 @@ pub fn env_path() -> PathBuf {
 pub fn migrate_from_warp() {
     for base in [dirs::config_dir(), dirs::data_dir(), dirs::cache_dir(), dirs::state_dir()].into_iter().flatten() {
         let (old, new) = (base.join("warp"), base.join("wang"));
-        if old.is_dir() && !new.exists() && std::fs::rename(&old, &new).is_ok() {
-            eprintln!("moved {} → {}", old.display(), new.display());
-            for ext in ["", "-wal", "-shm"] {
-                let _ = std::fs::rename(new.join(format!("warp.db{ext}")), new.join(format!("wang.db{ext}")));
+        if old.is_dir() && !new.exists() {
+            match std::fs::rename(&old, &new) {
+                Ok(()) => {
+                    eprintln!("moved {} → {}", old.display(), new.display());
+                    for ext in ["", "-wal", "-shm"] {
+                        if let Err(e) = std::fs::rename(new.join(format!("warp.db{ext}")), new.join(format!("wang.db{ext}")))
+                            && e.kind() != std::io::ErrorKind::NotFound
+                        {
+                            eprintln!("couldn't rename warp.db{ext}: {e}");
+                        }
+                    }
+                }
+                Err(e) => eprintln!("couldn't move {} → {}: {e}", old.display(), new.display()),
             }
         }
     }
@@ -763,11 +677,10 @@ pub fn expand_tilde(p: &str) -> PathBuf {
     if p == "~" {
         return dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
     }
-    if let Some(rest) = p.strip_prefix("~/") {
-        if let Some(h) = dirs::home_dir() {
+    if let Some(rest) = p.strip_prefix("~/")
+        && let Some(h) = dirs::home_dir() {
             return h.join(rest);
         }
-    }
     PathBuf::from(p)
 }
 
@@ -788,33 +701,4 @@ impl Config {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn example_parses() {
-        let c: Config = toml::from_str(EXAMPLE_CONFIG).unwrap();
-        assert_eq!(c.model.provider, "openrouter");
-        assert_eq!(c.model.model_id(), "anthropic/claude-haiku-5.5");
-        assert_eq!(c.agent.max_steps, 20);
-        assert_eq!(c.agent.loop_fail_limit, 3);
-        assert!(c.ntfy.topic.is_empty());
-        assert!(c.sandbox.enabled);
-        let p = c.sandbox.policy().unwrap();
-        assert_eq!(p.limits.memory_bytes, 512 << 20);
-        assert_eq!(p.read, vec![wang_jail::policy::home()]);
-        assert_eq!(c.web_fetch.domains, vec!["*"]);
-        assert!(c.telegram.allowed_user_ids.is_empty() && c.telegram.stream && c.telegram.alerts);
-        let t: Config = toml::from_str("[telegram]\nallowed_user_ids = [42]\nstream = false").unwrap();
-        assert_eq!(t.telegram.allowed_user_ids, vec![42]);
-        assert!(!t.telegram.stream);
-    }
-
-    #[test]
-    fn defaults_per_provider() {
-        let c: Config = toml::from_str("").unwrap();
-        assert_eq!(c.model.model_id(), "anthropic/claude-haiku-5.5");
-        let c: Config = toml::from_str("[model]\nprovider = \"anthropic\"").unwrap();
-        assert_eq!(c.model.model_id(), "claude-opus-5-5");
-    }
-}
+mod tests;

@@ -1,0 +1,113 @@
+# wang config — ~/.config/wang/config.toml
+# API keys live in ~/.config/wang/.env, not here.
+
+[persona]
+name = "wang"                            # what it calls itself (also the voice wake word), e.g. "Jarvis"
+# user_name = "Hung"                     # what it calls you
+# style = "calm, dry wit, brief; calls me sir"
+# spoken_style = ""                      # how read-aloud replies sound (empty = short plain sentences)
+
+[model]
+provider = "openrouter"                  # openrouter | anthropic | deepseek | openai, or your own subscription:
+                                         # claude-code (Claude Pro/Max via Claude Code) | codex (ChatGPT via Codex CLI)
+model = "anthropic/claude-haiku-5.5"     # cheap default; strong option: "anthropic/claude-opus-5.5"
+max_tokens = 16000
+# reasoning_effort = "low"               # openrouter: none | minimal | low | medium | high | xhigh | max
+# base_url = "http://127.0.0.1:8787"     # token proxy (M6) or fake model server (M5)
+
+[agent]
+max_steps = 20
+workdir = "~"
+tool_output_cap = 12000                  # chars; longer tool outputs keep head + tail
+loop_fail_limit = 3                      # same call failing this often aborts the task (+ ntfy alert)
+loop_repeat_limit = 5                    # same call made this often aborts the task
+budget_usd = 0.25                        # per task; when reached, wang pauses and asks (0 = no budget)
+compact_at_tokens = 60000                # summarize older history past this prompt size (0 = never)
+compact_keep_turns = 2                   # recent user turns kept word-for-word
+keep_history_days = 30                   # chats survive restarts; idle ones are forgotten after this (0 = don't save)
+
+[approvals]
+enabled = true                           # privileged shell commands (write paths / network) ask first
+timeout = "10m"                          # no answer = denied
+
+[routing]                                # main model for step 1, cheap model for later steps
+enabled = false                          # turn on only if `wang eval --routing` shows success holds
+cheap_model = "anthropic/claude-haiku-5.5"
+
+[memory]
+enabled = true                           # facts in ~/.local/share/wang/memory.md (plain Markdown, edit freely)
+
+[sandbox]                                # shell and read_file run in wang-jail
+enabled = true
+read = ["~"]                             # visible read-only; secrets (~/.ssh, keys, tokens, browser profiles) always hidden
+write = []                               # visible read-write, e.g. ["~/notes"]
+overlay = []                             # copy-on-write: writes are discarded after each command
+hide = []                                # extra paths to hide
+domains = []                             # shell network allow-list, e.g. ["api.github.com", "*.pypi.org"]; empty = none
+memory = "512M"
+cpus = 1.0
+pids = 128
+
+[web_fetch]
+domains = ["*"]                          # allow-list; private/local addresses are refused unless listed exactly
+allow_private = false
+
+[browser]                                # headless Chrome for the browser tool, each in its own jail
+enabled = true
+binary = ""                              # empty = find one (`npx playwright install chromium-headless-shell`)
+domains = ["*"]                          # what pages may load; private/local addresses need an exact entry
+memory = "1G"                            # RAM cap per browser
+max_browsers = 2                         # at once (one per conversation); idle ones close after idle_timeout
+idle_timeout = "5m"
+
+[desktop]                                # open apps and use their windows (read, click, type); screenshots + keys after `wang setup screen`
+enabled = true                           # chat/mail/browser/settings apps: acting as you asks first, like signed-in sites
+
+[vm]                                     # Firecracker micro-VMs; run `wang vm setup` once
+enabled = true
+vcpus = 2
+memory = "512M"                          # guest RAM per VM
+domains = ["*"]                          # guest network via wang's egress proxy; [] = none
+max_vms = 8
+
+[local]                                  # small local model for history summaries ($0); `wang local setup` once
+enabled = false                          # off: slow on CPU and less accurate than the main model (bench/m9-local.md)
+threads = 4
+context = 16384                          # longer histories are summarized by the main model
+memory = "3G"
+
+[orchestration]                          # multi-part tasks: planner → worker agents per step → checker → answer
+enabled = true                           # `/plan <task>` always plans
+max_parallel = 2                         # worker agents at once
+approve_plan = false                     # true = show the plan and wait for your OK first
+
+[mcp]                                    # `wang mcp` for Claude Code / Claude Desktop
+allow_privileged = false                 # true = shell may write/use the network, approved only by Claude's prompt
+
+[telegram]                               # bot token: TELEGRAM_BOT_TOKEN in .env (from @BotFather)
+allowed_user_ids = []                    # filled in by `wang setup phone` (scan the QR code); or add your numeric id by hand
+stream = true                            # edit the reply live as it's written
+alerts = true                            # alerts + Approve/Deny buttons for every session go to Telegram too
+
+# Plug in any MCP server (Notion, GitHub, Home Assistant, ...): `wang mcp add <name> -- <command>`
+# [mcp_servers.everything]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-everything"]
+# env = { API_KEY = "${SOME_KEY}" }      # ${VAR} comes from .env
+# trust = "ask"                          # ask: read-only tools free, others ask first | read: only read-only tools | all: never ask
+# sandbox = true                         # run it in wang's jail (home read-only, secrets hidden)
+# [mcp_servers.remote]
+# url = "https://example.com/mcp"
+# headers = { Authorization = "Bearer ${REMOTE_TOKEN}" }
+
+[proactive]                              # wang checks in by itself: "ping me about important email", "remind me before meetings"
+enabled = true                           # (only watches you ask for; they read through the signed-in browser, never act)
+quiet_hours = "23:00-08:00"              # no pings then (meeting reminders still come); /quiet 2h on Telegram pauses them
+max_pings_per_day = 8
+remind_before = "15m"                    # calendar reminders this long before each event
+# calendar: set CALENDAR_ICS_URL in .env (private iCal link); else wang reads calendar.google.com in its signed-in browser
+
+[ntfy]
+server = "https://ntfy.sh"
+topic = ""                               # empty = alerts off; use a long random name on ntfy.sh
+# access token (optional): NTFY_TOKEN in .env

@@ -216,7 +216,7 @@ pub fn telegram_bot(cfg: &Config) -> Result<Option<Arc<Bot>>> {
     }
 }
 
-pub fn build_agent(cfg: &Config, sandbox: Sandbox, tg: Option<&Arc<Bot>>) -> Result<Agent<AnyModel>> {
+pub fn build_agent(cfg: &Config, sandbox: Sandbox, tg: Option<&Arc<Bot>>, mcp: Option<Arc<crate::mcp_client::McpClients>>) -> Result<Agent<AnyModel>> {
     let client = AnyModel::from_config_routed(&cfg.model, cfg.routing.cheap())?;
     let db = config::db_path();
     let ledger = Arc::new(Ledger::open(&db)?);
@@ -277,17 +277,40 @@ pub fn build_agent(cfg: &Config, sandbox: Sandbox, tg: Option<&Arc<Bot>>) -> Res
     };
     let schedules = Arc::new(crate::schedule::Store::open(&db)?);
     let watches = if cfg.proactive.enabled { Some(Arc::new(crate::watch::Store::open(&db)?)) } else { None };
-    let ctx = tool_ctx(cfg, sandbox, workdir, web, memory)?.with_schedules(Some(schedules)).with_watches(watches);
+    let calendar = crate::watch::ics::Source::from_env().map(Arc::new);
+    let ctx = tool_ctx(cfg, sandbox, workdir, web, memory)?.with_schedules(Some(schedules)).with_watches(watches).with_calendar(calendar).with_mcp(mcp);
     let summarizer = local_model(cfg, ctx.sandbox.as_ref())?;
     let brain = brain(cfg, &ctx)?;
+    let sessions = if cfg.agent.keep_history_days > 0 {
+        let s = crate::sessions::SessionStore::open(&db)?;
+        match s.prune(cfg.agent.keep_history_days) {
+            Ok(n) if n > 0 => tracing::info!("forgot {n} conversation(s) idle over {} days", cfg.agent.keep_history_days),
+            _ => {}
+        }
+        tracing::info!("conversations are saved ({} kept)", s.count());
+        Some(Arc::new(s))
+    } else {
+        None
+    };
     Ok(Agent::new(client, ledger, tracer, ctx, limits)
+        .with_sessions(sessions)
         .with_brain(brain).with_notifier(notifier).with_approvals(approvals).with_summarizer(summarizer).with_orchestration(cfg.orchestration.to_cfg()).with_persona(cfg.persona.to_persona()))
 }
 
 pub async fn run(cfg: &Config) -> Result<()> {
     let sandbox = build_sandbox(cfg).await?;
     let tg = telegram_bot(cfg)?;
-    let agent = build_agent(cfg, sandbox, tg.as_ref())?;
+    // Plugged-in MCP servers connect first: their tools join the (fixed, cached) tool list.
+    let mcp = if cfg.mcp_servers.values().any(|c| c.enabled) {
+        let jail = match &sandbox {
+            Sandbox::Jailed { jail, .. } => Some(jail.clone()),
+            _ => None,
+        };
+        Some(Arc::new(crate::mcp_client::McpClients::connect_all(&cfg.mcp_servers, jail, std::time::Duration::from_secs(20)).await))
+    } else {
+        None
+    };
+    let agent = build_agent(cfg, sandbox, tg.as_ref(), mcp)?;
     tracing::info!(
         "wang daemon {} · provider {} · model {} · db {}",
         env!("CARGO_PKG_VERSION"),

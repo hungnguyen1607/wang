@@ -105,10 +105,19 @@ wang-evals (recorded tasks, exact replay)   wang-bench (fake model server, 1→1
   - wio-style onboarding: `install.sh` (checksum-verified, ~/.local, no sudo), then bare `wang` runs setup the first
     time (doctor, optional Claude Code hookup, optional key, optional service; it asks before each). After that,
     `wang` starts the daemon and opens chat.
-  - Release packaging and CI workflows (written; they run once the repo is on GitHub).
+  - Release packaging script written; CI workflows added later (`.github/workflows`).
   - A landing page.
-- **Next (not started):** integrations (email, calendar), more chat apps, skills; the live-model run and evals; a
-  security pass; a rename (done 2026-11-08: warp → wang, since "Warp" was taken).
+- **Shipped after M12:**
+  - desktop control (`wang-desktop`, AT-SPI and the screen portal)
+  - subscription brains (Claude Code / Codex, `brain.rs`)
+  - the MCP client (`mcp_client.rs`)
+  - persistent conversations (`sessions.rs`)
+  - Telegram QR pairing
+  - skills (`skills.rs`)
+  - Gmail, Calendar and page check-ins (`watch.rs`)
+  - private iCal calendar source (`CALENDAR_ICS_URL`)
+  - voice: push-to-talk and wake-word (`wang voice`, `wang-voice` crate)
+- **Next:** more chat apps, a live-model eval run, a security pass.
 
 ## Token optimization
 

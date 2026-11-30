@@ -124,6 +124,8 @@ impl ModelClient for Provider {
 }
 
 /// Runtime-selected model: one provider, or routed between a strong and a cheap one.
+/// (One per daemon, so the size difference between variants doesn't matter.)
+#[allow(clippy::large_enum_variant)]
 pub enum AnyModel {
     Single(Provider),
     /// Step 1 (planning) goes to `strong`; later tool-loop steps and summaries to `cheap`.

@@ -93,13 +93,11 @@ impl Ntfy {
                         buf.extend_from_slice(&chunk);
                         while let Some(i) = buf.iter().position(|b| *b == b'\n') {
                             let line: Vec<u8> = buf.drain(..=i).collect();
-                            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line) {
-                                if v["event"] == "message" {
-                                    if let Some(m) = v["message"].as_str() {
+                            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line)
+                                && v["event"] == "message"
+                                    && let Some(m) = v["message"].as_str() {
                                         on_message(m);
                                     }
-                                }
-                            }
                         }
                     }
                 }
@@ -163,7 +161,7 @@ pub(crate) mod testing {
 
     impl Notify for Recorder {
         fn send<'a>(&'a self, n: &'a Notice) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
-            self.0.lock().unwrap().push(n.clone());
+            crate::lock(&self.0).push(n.clone());
             Box::pin(async { Ok(()) })
         }
     }

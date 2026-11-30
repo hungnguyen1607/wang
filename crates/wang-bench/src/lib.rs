@@ -223,7 +223,7 @@ async fn run_level(env: &Arc<Env>, n: usize, calls_per_task: usize, min_free_mb:
                 let t = Instant::now();
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 stalls.push((t.elapsed().as_secs_f64() * 1e3 - 10.0).max(0.0));
-                if i % 5 == 0 {
+                if i.is_multiple_of(5) {
                     rss = rss.max(rss_mb());
                     let f = mem_available_mb();
                     free = free.min(f);

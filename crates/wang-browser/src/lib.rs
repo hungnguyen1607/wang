@@ -91,7 +91,7 @@ pub fn find_chrome() -> Result<PathBuf> {
             }
         }
     }
-    found.sort_by(|a, b| (b.1, b.0).cmp(&(a.1, a.0)));
+    found.sort_by_key(|f| std::cmp::Reverse((f.1, f.0)));
     if let Some((_, _, p)) = found.into_iter().next() {
         return Ok(p);
     }

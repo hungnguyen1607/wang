@@ -67,7 +67,7 @@ impl<C: ModelClient> Recording<C> {
         Self { inner, tape: Mutex::new(vec![]) }
     }
     pub fn cassette(&self) -> Cassette {
-        Cassette { model: self.inner.model().to_string(), calls: self.tape.lock().unwrap().clone() }
+        Cassette { model: self.inner.model().to_string(), calls: crate::lock(&self.tape).clone() }
     }
 }
 
@@ -80,7 +80,7 @@ impl<C: ModelClient> ModelClient for Recording<C> {
     }
     async fn create(&self, system: &str, tools: &[Value], messages: &[Value], ctx: &CallCtx<'_>) -> Result<ModelResponse> {
         let r = self.inner.create(system, tools, messages, ctx).await?;
-        self.tape.lock().unwrap().push(Recorded { step: ctx.step, request_hash: request_hash(system, tools, messages), response: r.clone() });
+        crate::lock(&self.tape).push(Recorded { step: ctx.step, request_hash: request_hash(system, tools, messages), response: r.clone() });
         Ok(r)
     }
 }
@@ -99,7 +99,7 @@ impl Replay {
         self.diverged.load(Ordering::Relaxed)
     }
     pub fn remaining(&self) -> usize {
-        self.tape.lock().unwrap().len()
+        crate::lock(&self.tape).len()
     }
 }
 
@@ -111,7 +111,7 @@ impl ModelClient for Replay {
         &self.model
     }
     async fn create(&self, system: &str, tools: &[Value], messages: &[Value], ctx: &CallCtx<'_>) -> Result<ModelResponse> {
-        let Some(rec) = self.tape.lock().unwrap().pop_front() else {
+        let Some(rec) = crate::lock(&self.tape).pop_front() else {
             bail!("replay: cassette has no more recorded calls (the agent took more steps than when recorded)");
         };
         if rec.request_hash != request_hash(system, tools, messages) {

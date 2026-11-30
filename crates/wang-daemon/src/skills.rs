@@ -173,7 +173,7 @@ pub const STARTERS: &[(&str, &str)] = &[
     (
         "morning-brief",
         "---\nname: morning-brief\ndescription: A short start-of-day brief (calendar, important unread mail, weather) for the user's phone. Use for \"brief me\", \"what's my day\", or a scheduled morning brief.\n---\n\n\
-1. Calendar: in the browser, open https://calendar.google.com/calendar/r/agenda and read today's events (time, title, place). If it asks to sign in, say the user needs `wang login calendar.google.com` and continue.\n\
+1. Calendar: use the watch tool's `calendar` action. If it says no calendar link is set, open https://calendar.google.com/calendar/r/agenda in the browser and read today's events (time, title, place); if that asks to sign in, say the user needs `wang login calendar.google.com` and continue.\n\
 2. Mail: open https://mail.google.com/mail/feed/atom (the unread inbox as a list). Pick at most 5 that look personal or urgent (people, school, work, money, deliveries); skip newsletters and promos.\n\
 3. Weather: web_fetch https://wttr.in/?format=3 (the user's location is in memory if they said it; else the default).\n\
 4. Reply in under 12 lines: the day's events first, then the mails (sender — subject, one line each), then weather. No greetings, no markdown tables.\n\

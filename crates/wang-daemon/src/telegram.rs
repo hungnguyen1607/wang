@@ -220,6 +220,7 @@ const HELP: &str = "wang is online. Just write what you need.\n\n\
 /new – start a fresh conversation\n\
 /screen – a screenshot of the laptop\n\
 /watches, /unwatch <n> – what wang checks on by itself; /quiet [2h|off] – pause pings\n\
+/tools – plugged-in services (MCP servers)\n\
 /brief – your day now (calendar, important mail)\n\
 /brain [claude|codex|api] – what does the thinking (your subscription or an API key)\n\
 /cost [today|week|month] – tokens and $\n\
@@ -280,7 +281,7 @@ impl TelegramChannel {
         if id != 0 && self.allowed.contains(&id) {
             return true;
         }
-        if self.warned.lock().unwrap().insert(id) {
+        if crate::lock(&self.warned).insert(id) {
             tracing::warn!(
                 "telegram: ignored {what} from user id {id} (@{}). If that's you, add {id} to [telegram] allowed_user_ids.",
                 from["username"].as_str().unwrap_or("-")
@@ -317,9 +318,16 @@ impl TelegramChannel {
             None => (None, ""),
         };
         let a = &hub.agent;
-        let last = self.last_task.lock().unwrap().get(&chat).copied();
+        let last = crate::lock(&self.last_task).get(&chat).copied();
         match cmd.as_deref() {
             Some("start" | "help") => self.reply(chat, HELP).await,
+            Some("tools") => {
+                let msg = match &a.ctx.mcp {
+                    Some(m) => m.render(),
+                    None => "No MCP servers plugged in. On the laptop: wang mcp add <name> -- <command>".into(),
+                };
+                self.reply(chat, &msg).await;
+            }
             Some("watches") => {
                 let msg = match &a.ctx.watches {
                     Some(s) => s.list(Some(&session)).map(|l| crate::watch::render(&l)).unwrap_or_else(|e| format!("error: {e:#}")),
@@ -532,7 +540,7 @@ async fn run_turn<C: ModelClient>(
     let (result, ()) = tokio::join!(turn, render);
     match result {
         Ok(r) => {
-            last_task.lock().unwrap().insert(chat, r.task_id);
+            crate::lock(&last_task).insert(chat, r.task_id);
             live.finish(Some(r.footer())).await;
         }
         Err(e) => {

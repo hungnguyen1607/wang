@@ -126,6 +126,12 @@ pub async fn doctor(cfg: &Config) -> Vec<Check> {
             Err(e) => add("desktop", Level::Off, format!("{e:#}"), None),
         }
     }
+    let plugged: Vec<&String> = cfg.mcp_servers.iter().filter(|(_, c)| c.enabled).map(|(n, _)| n).collect();
+    if plugged.is_empty() {
+        add("plug-ins", Level::Off, "no MCP servers plugged in".into(), Some("wang mcp add <name> -- <command>   (Notion, GitHub, Home Assistant, ...)"));
+    } else {
+        add("plug-ins", Level::Ok, format!("MCP servers: {} (`wang mcp test <name>` checks one)", plugged.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")), None);
+    }
     let token = std::env::var("TELEGRAM_BOT_TOKEN").is_ok_and(|t| !t.trim().is_empty());
     match (token, cfg.telegram.allowed_user_ids.len()) {
         (true, 0) => add("phone", Level::Off, "bot token set, no phone paired (the bot ignores everyone)".into(), Some("wang setup phone")),
@@ -135,6 +141,21 @@ pub async fn doctor(cfg: &Config) -> Vec<Check> {
     if which("systemctl").is_some() {
         let (ok, detail, fix) = crate::phone::always_on_status();
         add("always on", if ok { Level::Ok } else { Level::Off }, detail, fix.as_deref());
+    }
+    let ics_url = std::env::var("CALENDAR_ICS_URL").ok().filter(|s| !s.trim().is_empty());
+    if ics_url.is_some() {
+        add("calendar", Level::Ok, "private iCal link (CALENDAR_ICS_URL)".into(), None);
+    } else if cfg.proactive.enabled {
+        add("calendar", Level::Off, "reads calendar.google.com in wang's browser".into(), Some("add CALENDAR_ICS_URL to ~/.config/wang/.env"));
+    }
+    {
+        let voice_dir = wang_voice::assets::default_dir();
+        let has_recorder = which("pw-record").is_some() || which("arecord").is_some();
+        match (wang_voice::assets::ready(&voice_dir).is_ok(), has_recorder) {
+            (true, true) => add("voice", Level::Ok, format!("whisper + piper ready, mic: {}", if which("pw-record").is_some() { "pw-record" } else { "arecord" }), None),
+            (true, false) => add("voice", Level::Off, "whisper + piper ready, but no recorder".into(), Some("sudo apt install pipewire-bin  or  alsa-utils")),
+            (false, _) => add("voice", Level::Off, "not set up".into(), Some("wang voice setup")),
+        }
     }
     c
 }
@@ -259,7 +280,7 @@ pub async fn setup(cfg_path: &Path, only: Option<Step>) -> Result<()> {
     let mut lines = stdin_lines();
     let lines = &mut lines;
     println!("wang setup\n");
-    crate::init(cfg_path)?;
+    crate::init::init(cfg_path)?;
     config::load_env();
     let cfg = Config::load(cfg_path)?;
     if only.is_none() {
@@ -543,7 +564,7 @@ async fn logins(cfg_path: &Path, lines: &mut Lines) -> Result<()> {
     if sites.is_empty() {
         return Ok(());
     }
-    if let Err(e) = crate::login(&cfg, &sites).await {
+    if let Err(e) = crate::browse::login(&cfg, &sites).await {
         println!("  couldn't open the login window: {e:#}\n  (try again any time: wang login {})", sites.join(" "));
     }
     Ok(())

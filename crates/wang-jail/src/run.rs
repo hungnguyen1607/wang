@@ -113,8 +113,12 @@ pub struct Jail {
 /// fires when the *thread* that forked it exits, and tokio's blocking-pool threads exit after
 /// 10 s idle: jailed commands spawned from there were SIGKILLed at ~10 s. These threads live as
 /// long as the `Jail`.
+type Job = Box<dyn FnOnce() + Send>;
+/// Reads a stream up to a cap: (bytes kept, whether it was cut short).
+type CappedRead = tokio::task::JoinHandle<Result<(Vec<u8>, bool)>>;
+
 struct Spawner {
-    tx: Mutex<Option<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>>,
+    tx: Mutex<Option<std::sync::mpsc::Sender<Job>>>,
 }
 
 impl Spawner {
@@ -408,7 +412,8 @@ pub struct Running {
     child: tokio::process::Child,
     cg: Option<crate::cgroup::Cgroup>,
     proxy: Option<EgressProxy>,
-    stderr: Option<tokio::task::JoinHandle<Result<(Vec<u8>, bool)>>>,
+    /// The command's stderr (capped) and whether it was cut short.
+    stderr: Option<CappedRead>,
     pub started: Instant,
     pub missing_paths: Vec<PathBuf>,
 }

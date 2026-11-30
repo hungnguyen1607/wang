@@ -50,6 +50,7 @@ pub const ALWAYS_HIDDEN: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, PartialEq)]
+#[derive(Default)]
 pub struct Policy {
     /// Visible read-only.
     pub read: Vec<PathBuf>,
@@ -106,23 +107,6 @@ impl Default for Limits {
     }
 }
 
-impl Default for Policy {
-    fn default() -> Self {
-        Self {
-            read: vec![],
-            write: vec![],
-            overlay: vec![],
-            hide: vec![],
-            domains: vec![],
-            limits: Limits::default(),
-            cwd: None,
-            env: vec![],
-            binds: vec![],
-            devices: vec![],
-            ksm: false,
-        }
-    }
-}
 
 pub fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/nonexistent"))

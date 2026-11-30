@@ -64,6 +64,48 @@ pub fn total_bytes() -> u64 {
     ALL.iter().map(|a| a.bytes).sum()
 }
 
+/// ~/.cache/wang/voice
+pub fn default_dir() -> std::path::PathBuf {
+    dirs::cache_dir().unwrap_or_else(|| std::path::PathBuf::from(".cache")).join("wang/voice")
+}
+
+/// Resolved paths to the downloaded assets.
+pub struct Paths {
+    pub whisper_dir: std::path::PathBuf,
+    pub whisper_bin: std::path::PathBuf,
+    pub tiny: std::path::PathBuf,
+    pub base: std::path::PathBuf,
+    pub piper_dir: std::path::PathBuf,
+    pub piper_bin: std::path::PathBuf,
+    pub voice_onnx: std::path::PathBuf,
+}
+
+/// Check that all assets are present; if not, return an error naming the first missing one.
+pub fn ready(dir: &std::path::Path) -> anyhow::Result<Paths> {
+    let whisper_dir = dir.join("whisper-bin-ubuntu-x64");
+    // The binary was renamed between releases; try both.
+    let whisper_bin = ["whisper-cli", "main"].iter().map(|n| whisper_dir.join(n)).find(|p| p.exists())
+        .ok_or_else(|| anyhow::anyhow!("whisper binary not found in {} — run `wang voice setup`", whisper_dir.display()))?;
+    let tiny = dir.join(WHISPER_TINY_EN.file);
+    let base = dir.join(WHISPER_BASE_EN.file);
+    let piper_dir = dir.join("piper");
+    let piper_bin = piper_dir.join("piper");
+    let voice_onnx = dir.join(VOICE_ONNX.file);
+    for (name, path) in [
+        ("whisper binary", &whisper_bin),
+        ("tiny model", &tiny),
+        ("base model", &base),
+        ("piper dir", &piper_dir),
+        ("piper binary", &piper_bin),
+        ("voice model", &voice_onnx),
+    ] {
+        if !path.exists() {
+            anyhow::bail!("{name} not found ({}) — run `wang voice setup`", path.display());
+        }
+    }
+    Ok(Paths { whisper_dir, whisper_bin, tiny, base, piper_dir, piper_bin, voice_onnx })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

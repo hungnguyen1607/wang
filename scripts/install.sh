@@ -14,7 +14,8 @@ fail() { printf 'wang install: %s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = "Linux" ] || fail "wang runs on Linux only for now (its sandbox uses Linux namespaces)."
 arch="$(uname -m)"
 case "$arch" in
-  x86_64|aarch64) ;;
+  x86_64) ;;
+  aarch64) fail "no aarch64 build yet; follow https://github.com/hungnguyen1607/wang to be notified when it ships." ;;
   *) fail "no build for $arch yet." ;;
 esac
 name="wang-${arch}-linux"

@@ -208,14 +208,14 @@ impl Proxy {
 
         // A thinking block bound to a prefix the proxy no longer reproduces (e.g. its rules
         // changed mid-conversation): drop the thinking blocks and retry once.
-        if route.api == Api::Anthropic && resp.status() == StatusCode::BAD_REQUEST && parsed.is_some() {
+        if route.api == Api::Anthropic
+            && resp.status() == StatusCode::BAD_REQUEST
+            && let Some(body) = parsed.as_mut()
+        {
             let headers = resp.headers().clone();
             let err = resp.bytes().await.unwrap_or_default();
             let mismatch = String::from_utf8_lossy(&err).contains("bound to a different conversation");
-            let stripped = match (mismatch, parsed.as_mut()) {
-                (true, Some(body)) => transform::strip_thinking(body),
-                _ => 0,
-            };
+            let stripped = if mismatch { transform::strip_thinking(body) } else { 0 };
             if stripped == 0 {
                 rec.status = 400;
                 rec.latency_ms = started.elapsed().as_millis() as u64;
@@ -223,7 +223,7 @@ impl Proxy {
                 return buffered(StatusCode::BAD_REQUEST, &headers, err);
             }
             warn!(client, stripped, "thinking blocks no longer match their conversation; retrying without them");
-            out = Bytes::from(serde_json::to_vec(parsed.as_ref().unwrap()).expect("serializing JSON"));
+            out = Bytes::from(serde_json::to_vec(body).expect("serializing JSON"));
             rec.bytes_out = out.len();
             resp = match self.send(&parts.method, &route.url, &parts.headers, out).await {
                 Ok(r) => r,
@@ -611,7 +611,7 @@ pub async fn main(cli: Cli) -> Result<()> {
         return Ok(());
     }
     let cfg = cli.run.config();
-    if cfg.daily_budget_usd.is_some_and(|b| !(b > 0.0)) {
+    if cfg.daily_budget_usd.is_some_and(|b| b.is_nan() || b <= 0.0) {
         bail!("--daily-budget must be a positive number of USD");
     }
     let listener = TcpListener::bind(cfg.listen).await.with_context(|| format!("binding {}", cfg.listen))?;

@@ -26,3 +26,5 @@ tracing.workspace = true
 dotenvy.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true
+rrule = "0.14.0"
+chrono-tz = "0.10.4"

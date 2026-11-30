@@ -57,7 +57,7 @@ impl Approvals {
     pub fn open(&self) -> (String, oneshot::Receiver<bool>) {
         let id = new_id();
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id.clone(), tx);
+        crate::lock(&self.pending).insert(id.clone(), tx);
         (id, rx)
     }
 
@@ -84,13 +84,13 @@ impl Approvals {
             Ok(Err(_)) => Decision::Denied,
             Err(_) => Decision::TimedOut,
         };
-        self.pending.lock().unwrap().remove(id);
+        crate::lock(&self.pending).remove(id);
         (d, started.elapsed())
     }
 
     /// Answer a pending request. Returns false if the id is unknown (or already answered).
     pub fn resolve(&self, id: &str, allow: bool) -> bool {
-        match self.pending.lock().unwrap().remove(id.trim()) {
+        match crate::lock(&self.pending).remove(id.trim()) {
             Some(tx) => tx.send(allow).is_ok(),
             None => false,
         }

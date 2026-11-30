@@ -399,12 +399,12 @@ impl<C: ModelClient> Agent<C> {
         let system = format!("{}\n\n{BRAIN_RULES}", self.system);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ServerMsg>();
         let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        self.cli_turns.lock().unwrap().insert(conv.id.clone(), CliTurn { task_id, root, events: tx, calls: calls.clone() });
+        crate::lock(&self.cli_turns).insert(conv.id.clone(), CliTurn { task_id, root, events: tx, calls: calls.clone() });
         // Stored as "<cli>:<id>": after a /brain switch, the other CLI starts fresh.
         let tag = format!("{}:", brain.kind.bin());
         let resume = conv.cli_session.as_deref().and_then(|s| s.strip_prefix(&tag)).map(String::from);
         let result = self.drive_cli(brain, &conv.id, resume.as_deref(), &system, &prompt, events, &mut rx).await;
-        self.cli_turns.lock().unwrap().remove(&conv.id);
+        crate::lock(&self.cli_turns).remove(&conv.id);
         while let Ok(m) = rx.try_recv() {
             events(m);
         }
@@ -551,7 +551,7 @@ impl<C: ModelClient> Agent<C> {
     /// A tool call from the brain's MCP proxy (`wang mcp --via-daemon`). Runs through the same
     /// approval gate, sandbox, ledger and trace as wang's own agent, inside the session's turn.
     pub async fn brain_tool_call(&self, session: &str, name: &str, input: Value) -> (String, bool, Option<String>) {
-        let turn = self.cli_turns.lock().unwrap().get(session).map(|t| (t.task_id, t.root, t.events.clone(), t.calls.clone()));
+        let turn = crate::lock(&self.cli_turns).get(session).map(|t| (t.task_id, t.root, t.events.clone(), t.calls.clone()));
         let (task_id, root, tx, calls) = match turn {
             Some(t) => t,
             None => {

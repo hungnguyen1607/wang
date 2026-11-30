@@ -27,17 +27,32 @@ impl<C: ModelClient> Hub<C> {
         Self { agent, sessions: Mutex::new(HashMap::new()) }
     }
 
+    /// The conversation for `key`: in memory, else saved from before a restart, else new.
     pub async fn session(&self, key: &str) -> Arc<Mutex<Conversation>> {
-        self.sessions
-            .lock()
-            .await
-            .entry(key.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(Conversation::new(key))))
-            .clone()
+        let mut map = self.sessions.lock().await;
+        if let Some(c) = map.get(key) {
+            return c.clone();
+        }
+        let conv = match &self.agent.sessions_db {
+            Some(db) => db.load(key).unwrap_or_else(|e| {
+                tracing::warn!("loading conversation {key}: {e:#}");
+                None
+            }),
+            None => None,
+        }
+        .unwrap_or_else(|| Conversation::new(key));
+        let c = Arc::new(Mutex::new(conv));
+        map.insert(key.to_string(), c.clone());
+        c
     }
 
     pub async fn reset(&self, key: &str) {
         self.sessions.lock().await.remove(key);
+        if let Some(db) = &self.agent.sessions_db
+            && let Err(e) = db.delete(key)
+        {
+            tracing::warn!("forgetting conversation {key}: {e:#}");
+        }
     }
 }
 
@@ -261,5 +276,31 @@ mod tests {
 
         server.abort();
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn conversations_survive_a_restart() {
+        let path = std::env::temp_dir().join(format!("wang-sessions-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = || Some(Arc::new(crate::sessions::SessionStore::open(&path).unwrap()));
+        let noop = |_: ServerMsg| {};
+        {
+            let a = agent(Mock::new(vec![resp(json!([{"type": "text", "text": "Noted: your prof is Dr. Smith."}]), "end_turn", 0)])).with_sessions(store());
+            let hub = Hub::new(a);
+            let c = hub.session("tg-42").await;
+            hub.agent.run_turn(&mut *c.lock().await, "telegram", "my prof is Dr. Smith", &noop).await.unwrap();
+        } // the daemon stops: everything in memory is gone
+        let a = agent(Mock::new(vec![resp(json!([{"type": "text", "text": "Dr. Smith."}]), "end_turn", 0)])).with_sessions(store());
+        let hub = Hub::new(a);
+        let c = hub.session("tg-42").await;
+        assert_eq!(c.lock().await.messages.len(), 2, "the earlier exchange came back");
+        hub.agent.run_turn(&mut *c.lock().await, "telegram", "who is my prof?", &noop).await.unwrap();
+        let sent = serde_json::to_string(hub.agent.client.seen.lock().unwrap().last().unwrap()).unwrap();
+        assert!(sent.contains("my prof is Dr. Smith") && sent.contains("Noted: your prof is Dr. Smith."), "the model saw the old chat: {sent}");
+        // /new forgets it for good.
+        hub.reset("tg-42").await;
+        let hub2 = Hub::new(agent(Mock::new(vec![])).with_sessions(store()));
+        assert!(hub2.session("tg-42").await.lock().await.messages.is_empty());
+        std::fs::remove_file(&path).ok();
     }
 }

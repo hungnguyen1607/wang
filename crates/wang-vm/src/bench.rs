@@ -105,7 +105,7 @@ pub async fn run(jail: &Jail, assets: &Assets, cfg: &VmCfg, clones: usize, out: 
         }
         let (s1, sh1) = ksm_global();
         writeln!(out, "  after KSM ({:.0} s): {after} MiB PSS total · {} MiB merged in these VMs · system pages_sharing +{} (shared +{})",
-            t.elapsed().as_secs_f64(), merged * 4096 >> 20, sh1.saturating_sub(sh0), s1.saturating_sub(s0))?;
+            t.elapsed().as_secs_f64(), (merged * 4096) >> 20, sh1.saturating_sub(sh0), s1.saturating_sub(s0))?;
     }
     writeln!(out, "  system MemAvailable −{} MiB with {clones} busy VMs", avail0.saturating_sub(mem_available_mib()))?;
     for mut v in vms.drain(..) {

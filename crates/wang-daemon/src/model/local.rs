@@ -149,14 +149,14 @@ impl LocalModel {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        *self.start_ms.lock().unwrap() = t.elapsed().as_secs_f64() * 1e3;
+        *crate::lock(&self.start_ms) = t.elapsed().as_secs_f64() * 1e3;
         tracing::info!(ms = t.elapsed().as_millis() as u64, "local model started");
         Ok(Live { running, rundir })
     }
 
     /// Ask the local model (starting it if needed). Deterministic-ish (temperature 0.2).
     pub async fn chat(&self, system: &str, user: &str, max_tokens: u32) -> Result<LocalReply> {
-        *self.last_used.lock().unwrap() = Instant::now();
+        *crate::lock(&self.last_used) = Instant::now();
         let mut live = self.live.lock().await;
         if let Some(l) = live.as_mut()
             && l.running.try_exit_code().is_some()
@@ -173,7 +173,7 @@ impl LocalModel {
             "max_tokens": max_tokens, "temperature": 0.2, "stream": false,
         });
         let (status, v) = http(&sock, "POST", "/v1/chat/completions", Some(&body)).await?;
-        *self.last_used.lock().unwrap() = Instant::now();
+        *crate::lock(&self.last_used) = Instant::now();
         if status != 200 {
             bail!("local model: HTTP {status}: {}", v["error"]["message"].as_str().unwrap_or(&v.to_string()));
         }
@@ -215,7 +215,7 @@ impl LocalModel {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let Some(m) = me.upgrade() else { return };
-                let idle = m.last_used.lock().unwrap().elapsed();
+                let idle = crate::lock(&m.last_used).elapsed();
                 if idle > m.cfg.idle_timeout && m.running().await {
                     tracing::info!("local model idle for {}s; stopping it", idle.as_secs());
                     m.stop().await;

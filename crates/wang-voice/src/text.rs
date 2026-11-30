@@ -55,7 +55,7 @@ impl Sentences {
                 continue;
             }
             // Need to see what follows: whitespace ends the sentence; end of buffer = wait.
-            let Some(&next) = b.get(i + 1) else { return None };
+            let &next = b.get(i + 1)?;
             if !next.is_ascii_whitespace() {
                 continue; // 3.5, example.com, "?!"
             }

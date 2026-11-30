@@ -149,7 +149,7 @@ async fn claude_code_stream_passes_through_rewritten_and_metered() {
     let huge = "x".repeat(60_000);
 
     // Turn 1, then turn 2 of the same conversation with more history.
-    let b1 = claude_code_body(&[log.clone()]);
+    let b1 = claude_code_body(std::slice::from_ref(&log));
     let b2 = claude_code_body(&[log.clone(), huge.clone(), log.clone()]);
     for b in [&b1, &b2] {
         let r = claude_code_request(&c, &base, b).send().await.unwrap();

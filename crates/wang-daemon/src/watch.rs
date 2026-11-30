@@ -8,12 +8,14 @@
 //! Read only: watchers open pages and read them. They never click, type or act, and what they
 //! read is passed to the model as untrusted data.
 
+pub mod ics;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local, NaiveTime};
+use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveTime};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -162,6 +164,33 @@ pub fn due_reminders(events: &[Item], now: DateTime<Local>, before: Duration, se
         .collect()
 }
 
+/// iCal events within the reminder window, skipping all-day and already-seen.
+pub fn ics_due_reminders(events: &[ics::Event], now: DateTime<Local>, before: Duration, seen: &[String]) -> Vec<ics::Event> {
+    let before_min = before.as_secs() as i64 / 60;
+    events
+        .iter()
+        .filter(|e| {
+            if e.all_day { return false; }
+            let mins = (e.start - now).num_minutes();
+            mins >= 0 && mins <= before_min && !seen.contains(&e.id)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Convert scraped `Item`s to `ics::Event`s, correctly handling events just after midnight.
+pub fn scraped_events(items: &[Item], now: DateTime<Local>) -> Vec<ics::Event> {
+    items.iter().filter_map(|item| {
+        let t = first_time(&item.text)?;
+        // Pick today or tomorrow — whichever is >= now - 1 min.
+        let today = now.date_naive().and_time(t).and_local_timezone(Local).earliest()?;
+        let tomorrow = (now.date_naive() + chrono::Days::new(1)).and_time(t).and_local_timezone(Local).earliest()?;
+        let start = if today >= now - ChronoDuration::minutes(1) { today } else { tomorrow };
+        let id = format!("{}@{}", item.id, start.format("%Y-%m-%d %H:%M"));
+        Some(ics::Event { id, start, all_day: false, title: item.text.clone(), place: String::new() })
+    }).collect()
+}
+
 /// "23:00-08:00": is `now` inside? (wraps past midnight)
 pub fn in_quiet_hours(spec: &str, now: NaiveTime) -> bool {
     let Some((a, b)) = spec.split_once('-') else { return false };
@@ -210,7 +239,7 @@ impl Store {
             }
         };
         let every = every.unwrap_or(kind.default_every()).max(5 * 60);
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         if kind != Kind::Page
             && let Some(id) = c.query_row("SELECT id FROM watches WHERE kind = ?1 AND session = ?2", params![kind.name(), session], |r| r.get::<_, i64>(0)).optional()?
         {
@@ -248,27 +277,27 @@ impl Store {
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Watch>> {
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         let r = c.query_row("SELECT id, kind, url, what, session, every_secs, next_run, seen FROM watches WHERE id = ?1", [id], Self::row).optional()?;
         Ok(r.and_then(Self::to_watch))
     }
 
     /// Has this watch looked at least once? (the first look only records)
     pub fn primed(&self, id: i64) -> Result<bool> {
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         let s: String = c.query_row("SELECT seen FROM watches WHERE id = ?1", [id], |r| r.get(0))?;
         Ok(s != "null")
     }
 
     pub fn list(&self, session: Option<&str>) -> Result<Vec<Watch>> {
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         let mut st = c.prepare("SELECT id, kind, url, what, session, every_secs, next_run, seen FROM watches WHERE ?1 IS NULL OR session = ?1 ORDER BY id")?;
         let rows = st.query_map([session], Self::row)?.filter_map(|r| r.ok()).filter_map(Self::to_watch).collect();
         Ok(rows)
     }
 
     pub fn remove(&self, id: i64, session: Option<&str>) -> Result<bool> {
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         Ok(c.execute("DELETE FROM watches WHERE id = ?1 AND (?2 IS NULL OR session = ?2)", params![id, session])? > 0)
     }
 
@@ -285,7 +314,7 @@ impl Store {
         // Back off on errors (signed out, offline), up to 4x.
         let every = if error.is_some() { w.every_secs * 4 } else { w.every_secs };
         let next = now + chrono::Duration::seconds(every as i64);
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         c.execute(
             "UPDATE watches SET seen = ?1, next_run = ?2, last_error = ?3 WHERE id = ?4",
             params![serde_json::to_string(&seen)?, next.to_rfc3339(), error, w.id],
@@ -294,14 +323,14 @@ impl Store {
     }
 
     pub fn last_error(&self, id: i64) -> Option<String> {
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         c.query_row("SELECT last_error FROM watches WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0)).ok().flatten()
     }
 
     /// Count a ping against today's cap. False = over the cap (don't send).
     pub fn take_ping(&self, cap: u32, now: DateTime<Local>) -> Result<bool> {
         let day = now.format("%Y-%m-%d").to_string();
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         let n: i64 = c.query_row("SELECT count FROM watch_pings WHERE day = ?1", [&day], |r| r.get(0)).optional()?.unwrap_or(0);
         if n as u32 >= cap {
             return Ok(false);
@@ -312,12 +341,12 @@ impl Store {
 
     /// `/quiet 2h`: no pings until then.
     pub fn quiet_until(&self) -> Option<DateTime<Local>> {
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         let v: Option<String> = c.query_row("SELECT value FROM watch_state WHERE key = 'quiet_until'", [], |r| r.get(0)).optional().ok().flatten();
         v.and_then(|s| DateTime::parse_from_rfc3339(&s).ok()).map(|t| t.with_timezone(&Local))
     }
     pub fn set_quiet_until(&self, t: Option<DateTime<Local>>) -> Result<()> {
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         match t {
             Some(t) => c.execute("INSERT INTO watch_state (key, value) VALUES ('quiet_until', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1", [t.to_rfc3339()])?,
             None => c.execute("DELETE FROM watch_state WHERE key = 'quiet_until'", [])?,
@@ -366,12 +395,12 @@ pub struct Checked {
 
 /// Look once. `primed` = false: only record what's there.
 pub async fn check<C: crate::model::ModelClient>(agent: &crate::agent::Agent<C>, w: &Watch, primed: bool, cfg: &ProactiveCfg, now: DateTime<Local>) -> Result<Checked> {
-    let pool = agent.ctx.browser.as_ref().context("the browser is off, so watches can't look at pages")?;
     let session = format!("watch-{}", w.id);
-    let lease = pool.get(&session).await?;
-    let mut b = lease.lock().await;
     match w.kind {
         Kind::Gmail => {
+            let pool = agent.ctx.browser.as_ref().context("the browser is off, so gmail watches can't look at pages")?;
+            let lease = pool.get(&session).await?;
+            let mut b = lease.lock().await;
             // The feed is plain XML; fetch it from inside mail.google.com with the user's cookies.
             b.open(&w.url).await?;
             // Chrome shows XML as a viewer page; read the raw feed again from inside it
@@ -403,27 +432,48 @@ pub async fn check<C: crate::model::ModelClient>(agent: &crate::agent::Agent<C>,
             Ok(Checked { seen, ping: worth(&verdict).map(|v| format!("📬 {v}")) })
         }
         Kind::Calendar => {
-            b.open(CALENDAR_AGENDA).await?;
-            let js = "JSON.stringify(Array.from(document.querySelectorAll('[data-eventid]')).slice(0,60).map(e=>({id:e.getAttribute('data-eventid'),text:(e.getAttribute('aria-label')||e.innerText||'').replace(/\\s+/g,' ').trim()})))";
-            let raw = b.eval(js).await?.as_str().unwrap_or("[]").to_string();
-            let url = b.url().await.unwrap_or_default();
-            drop(b);
-            if url.contains("accounts.google.com") {
-                bail!("not signed in to Google Calendar: `wang login calendar.google.com`");
-            }
-            let events: Vec<Item> = serde_json::from_str::<Vec<Value>>(&raw)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|e| Some(Item { id: e["id"].as_str()?.to_string(), text: e["text"].as_str()?.chars().take(200).collect() }))
-                .filter(|e| !e.text.is_empty())
-                .collect();
-            let due = due_reminders(&events, now, cfg.remind_before, &w.seen);
-            let mut seen = w.seen.clone();
+            let events = match &agent.ctx.calendar {
+                Some(src) => {
+                    src.events(now, now + ChronoDuration::hours(36)).await?
+                }
+                None => {
+                    // Scrape path: use the browser.
+                    let pool = agent.ctx.browser.as_ref().context("the browser is off and no CALENDAR_ICS_URL is set")?;
+                    let lease = pool.get(&session).await?;
+                    let mut b = lease.lock().await;
+                    b.open(CALENDAR_AGENDA).await?;
+                    let js = "JSON.stringify(Array.from(document.querySelectorAll('[data-eventid]')).slice(0,60).map(e=>({id:e.getAttribute('data-eventid'),text:(e.getAttribute('aria-label')||e.innerText||'').replace(/\\s+/g,' ').trim()})))";
+                    let raw_val = b.eval(js).await?;
+                    let url = b.url().await.unwrap_or_default();
+                    drop(b);
+                    if url.contains("accounts.google.com") {
+                        bail!("not signed in to Google Calendar: `wang login calendar.google.com`");
+                    }
+                    let raw = raw_val.as_str()
+                        .ok_or_else(|| anyhow::anyhow!("couldn't read Google Calendar's page (did its layout change?); set CALENDAR_ICS_URL for a reliable source"))?;
+                    let parsed: Vec<Value> = serde_json::from_str(raw)
+                        .map_err(|_| anyhow::anyhow!("couldn't parse Google Calendar's page (did its layout change?); set CALENDAR_ICS_URL for a reliable source"))?;
+                    let items: Vec<Item> = parsed.iter()
+                        .filter_map(|e| Some(Item { id: e["id"].as_str()?.to_string(), text: e["text"].as_str()?.chars().take(200).collect() }))
+                        .filter(|e| !e.text.is_empty())
+                        .collect();
+                    scraped_events(&items, now)
+                }
+            };
+            // Expire seen keys older than 2 days to prevent unbounded growth.
+            let mut seen: Vec<String> = w.seen.iter().filter(|k| {
+                let ts = k.rsplit_once('@').and_then(|(_, t)| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%dT%H:%M").ok());
+                ts.map(|t| (now.naive_local() - t).num_days() < 2).unwrap_or(true)
+            }).cloned().collect();
+            let due = ics_due_reminders(&events, now, cfg.remind_before, &seen);
             seen.extend(due.iter().map(|d| d.id.clone()));
-            let ping = (!due.is_empty()).then(|| format!("📅 {}", due.iter().map(|d| d.text.clone()).collect::<Vec<_>>().join("\n")));
+            let ping = (!due.is_empty()).then(|| format!("📅 {}", due.iter().map(|d| format!("in {} min: {}", (d.start - now).num_minutes(), d.text())).collect::<Vec<_>>().join("\n")));
             Ok(Checked { seen, ping })
         }
         Kind::Page => {
+            let pool = agent.ctx.browser.as_ref().context("the browser is off, so page watches can't look at pages")?;
+            let lease = pool.get(&session).await?;
+            let mut b = lease.lock().await;
             b.open(&w.url).await?;
             let text = b.view(6000).await?.text;
             drop(b);
@@ -507,11 +557,11 @@ pub async fn run<C: crate::model::ModelClient>(hub: Arc<crate::server::Hub<C>>, 
 pub fn tool_definition() -> Value {
     json!({
         "name": "watch",
-        "description": "Proactive check-ins: wang looks on its own and pings the user (in this chat) when something worth knowing happens. Kinds: gmail (new important email, via the signed-in browser), calendar (a reminder before each event starts), page (a web page changed in the way the user cares about, e.g. a price or a status). Give 'what' in the user's words so the check knows what counts. Also list and remove.",
+        "description": "Proactive check-ins: wang looks on its own and pings the user (in this chat) when something worth knowing happens. Kinds: gmail (new important email, via the signed-in browser), calendar (a reminder before each event starts), page (a web page changed in the way the user cares about, e.g. a price or a status). Give 'what' in the user's words so the check knows what counts. Also list and remove. Use action=calendar to read today's and tomorrow's events directly.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["add", "list", "remove"]},
+                "action": {"type": "string", "enum": ["add", "list", "remove", "calendar"]},
                 "kind": {"type": "string", "enum": ["gmail", "calendar", "page"]},
                 "url": {"type": "string", "description": "page: the URL to watch"},
                 "what": {"type": "string", "description": "what the user wants to hear about, e.g. \"emails from my professor or about my visa\""},
@@ -542,7 +592,8 @@ pub fn tool(store: &Store, input: &Value, session: &str) -> Result<String> {
             let id = input.get("id").and_then(Value::as_i64).context("remove needs id")?;
             Ok(if store.remove(id, Some(session))? { format!("Watch #{id} removed.") } else { format!("No watch #{id} here.") })
         }
-        other => bail!("unknown action '{other}': add, list or remove"),
+        // "calendar" action is handled async in tools/mod.rs run_in; this path is unreachable in normal use.
+        other => bail!("unknown action '{other}': add, list, remove or calendar"),
     }
 }
 

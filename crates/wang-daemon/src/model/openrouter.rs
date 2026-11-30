@@ -231,13 +231,12 @@ impl StreamAcc {
         }
         let delta = &choice["delta"];
         let mut out = None;
-        if let Some(t) = delta.get("content").and_then(Value::as_str) {
-            if !t.is_empty() {
+        if let Some(t) = delta.get("content").and_then(Value::as_str)
+            && !t.is_empty() {
                 self.got_first_token = true;
                 self.text.push_str(t);
                 out = Some(t.to_string());
             }
-        }
         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
             self.got_first_token = true;
             for (i, tc) in calls.iter().enumerate() {

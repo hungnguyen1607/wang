@@ -314,7 +314,7 @@ impl Store {
             bail!("already {MAX_ACTIVE} schedules; remove one first");
         }
         let next = rule.next_after(now).context("that time has already passed")?;
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         c.execute(
             "INSERT INTO schedules (spec, rule, task, session, next_run) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![spec.trim(), rule.encode(), task, session, next.to_rfc3339()],
@@ -344,13 +344,13 @@ impl Store {
     const COLS: &'static str = "id, spec, rule, task, session, next_run, last_run, last_status, last_result, runs";
 
     pub fn get(&self, id: i64) -> Result<Option<Schedule>> {
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         Ok(c.query_row(&format!("SELECT {} FROM schedules WHERE id = ?1", Self::COLS), [id], Self::row).optional()?.flatten())
     }
 
     /// Active schedules, optionally only one conversation's.
     pub fn list(&self, session: Option<&str>) -> Result<Vec<Schedule>> {
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         let mut st = c.prepare(&format!("SELECT {} FROM schedules WHERE enabled = 1 AND (?1 IS NULL OR session = ?1) ORDER BY next_run", Self::COLS))?;
         let rows = st.query_map(params![session], Self::row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().flatten().collect())
@@ -358,7 +358,7 @@ impl Store {
 
     /// Stop a schedule. With `session`, only that conversation's.
     pub fn remove(&self, id: i64, session: Option<&str>) -> Result<bool> {
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         Ok(c.execute("UPDATE schedules SET enabled = 0 WHERE id = ?1 AND enabled = 1 AND (?2 IS NULL OR session = ?2)", params![id, session])? > 0)
     }
 
@@ -370,7 +370,7 @@ impl Store {
     /// Move a schedule to its next run before running it (so it can't fire twice).
     pub fn advance(&self, s: &Schedule, now: DateTime<Local>) -> Result<()> {
         let next = s.rule.next_after(now);
-        let c = self.conn.lock().unwrap();
+        let c = crate::lock(&self.conn);
         c.execute(
             "UPDATE schedules SET next_run = ?2, enabled = ?3 WHERE id = ?1",
             params![s.id, next.map(|t| t.to_rfc3339()), next.is_some() as i64],
@@ -380,7 +380,7 @@ impl Store {
 
     pub fn record(&self, id: i64, at: DateTime<Local>, status: &str, result: &str) -> Result<()> {
         let snippet: String = result.chars().take(2000).collect();
-        self.conn.lock().unwrap().execute(
+        crate::lock(&self.conn).execute(
             "UPDATE schedules SET last_run = ?2, last_status = ?3, last_result = ?4, runs = runs + 1 WHERE id = ?1",
             params![id, at.to_rfc3339(), status, snippet],
         )?;

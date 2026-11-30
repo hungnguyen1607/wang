@@ -67,12 +67,11 @@ fn exec(args: &[String]) -> i32 {
         let Ok(err) = std::io::stderr().as_fd().try_clone_to_owned() else { return 125 };
         command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::from(err));
     }
-    if fwd {
-        if let Err(e) = start_forwarder() {
+    if fwd
+        && let Err(e) = start_forwarder() {
             eprintln!("wang-jail helper: proxy forwarder failed: {e}");
             return 125;
         }
-    }
     match command.status() {
         Ok(st) => st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0)),
         Err(e) => {

@@ -271,7 +271,7 @@ pub fn render(spans: &[Span]) -> String {
                 };
                 out += &format!(
                     "{at} {mark}  model {}  {dur}{ttft}  prompt {} (cached {}) · out {}{reasoning} · ${:.4} · {}\n",
-                    s.s("gen_ai.response.model").is_empty().then(|| s.s("gen_ai.request.model")).unwrap_or(s.s("gen_ai.response.model")),
+                    if s.s("gen_ai.response.model").is_empty() { s.s("gen_ai.request.model") } else { s.s("gen_ai.response.model") },
                     tok(s.u("gen_ai.usage.input_tokens")),
                     tok(s.u("gen_ai.usage.cache_read.input_tokens")),
                     tok(s.u("gen_ai.usage.output_tokens")),
@@ -329,12 +329,11 @@ pub fn render(spans: &[Span]) -> String {
             }
             _ => out += &format!("{at} {mark}  {} {}  {dur}\n", s.kind, s.name),
         }
-        if s.kind != "task" {
-            if let Some(e) = s.attr("error.message").and_then(Value::as_str) {
+        if s.kind != "task"
+            && let Some(e) = s.attr("error.message").and_then(Value::as_str) {
                 let e: String = e.chars().take(160).collect();
                 out += &format!("            error: {}\n", e.replace('\n', " "));
             }
-        }
     }
     out
 }

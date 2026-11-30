@@ -59,7 +59,7 @@ impl Memory {
         if fact.chars().count() > 500 {
             bail!("facts are limited to 500 characters; save the key point");
         }
-        let _g = self.lock.lock().unwrap();
+        let _g = crate::lock(&self.lock);
         let lower = fact.to_lowercase();
         if self.facts().iter().any(|f| f.to_lowercase().starts_with(&lower)) {
             return Ok(format!("already remembered: {fact}"));
@@ -117,7 +117,7 @@ impl Memory {
             })
             .filter(|(s, _)| *s > 0.0)
             .collect();
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
         scored.truncate(k);
         scored
     }
@@ -159,5 +159,13 @@ mod tests {
         let (m, _) = mem();
         assert!(m.add("   ", "d").is_err());
         assert!(m.add(&"x".repeat(600), "d").is_err());
+    }
+
+    #[test]
+    fn nan_sort_does_not_panic() {
+        let mut v: Vec<(f32, &str)> = vec![(f32::NAN, "a"), (1.0, "b"), (f32::NAN, "c"), (0.5, "d")];
+        v.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // total_cmp places NaN after +inf; in descending order the first finite is 1.0
+        assert!(v.iter().find(|(s, _)| s.is_finite()).map(|(s, _)| *s) == Some(1.0));
     }
 }
