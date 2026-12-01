@@ -22,7 +22,7 @@ pub(crate) async fn voice_cmd(cfg: &Config, _cfg_path: &std::path::Path, action:
             if sentence.is_empty() {
                 bail!("say: provide some text");
             }
-            let mut sp = Speaker::start(&paths)?;
+            let mut sp = Speaker::start(&paths).await?;
             sp.say(&sentence);
             sp.finish().await;
             Ok(())
@@ -167,7 +167,7 @@ async fn voice_push_to_talk(paths: &Paths, c: &mut Client, session: &str) -> Res
         eprintln!("you: {text}");
 
         let mut sentences = Sentences::new();
-        let mut sp = Speaker::start(paths)?;
+        let mut sp = Speaker::start(paths).await?;
         let mut hook = |msg: &ServerMsg| {
             if let ServerMsg::Text { delta } = msg {
                 for s in sentences.push(delta) { sp.say(&s); }
@@ -214,7 +214,7 @@ async fn voice_wake(cfg: &Config, paths: &Paths, c: &mut Client, session: &str) 
         };
 
         let text = if cmd.is_empty() {
-            let mut sp = Speaker::start(paths)?;
+            let mut sp = Speaker::start(paths).await?;
             sp.say("Yes?");
             sp.finish().await;
             let follow = match listen(VadCfg::default()).await? {
@@ -233,7 +233,7 @@ async fn voice_wake(cfg: &Config, paths: &Paths, c: &mut Client, session: &str) 
         eprintln!("you: {text}");
 
         let mut sentences = Sentences::new();
-        let mut sp = Speaker::start(paths)?;
+        let mut sp = Speaker::start(paths).await?;
         let mut hook = |msg: &ServerMsg| {
             if let ServerMsg::Text { delta } = msg {
                 for s in sentences.push(delta) { sp.say(&s); }
@@ -319,7 +319,7 @@ async fn listen(cfg: VadCfg) -> Result<Option<Vec<i16>>> {
 }
 
 fn recorder() -> Result<(tokio::process::Child, tokio::process::ChildStdout)> {
-    let has_pw = std::process::Command::new("which").arg("pw-record").output().map(|o| o.status.success()).unwrap_or(false);
+    let has_pw = crate::setup::which("pw-record").is_some();
     let mut cmd = if has_pw {
         let mut c = tokio::process::Command::new("pw-record");
         c.args(["--rate", "16000", "--channels", "1", "--format", "s16", "-"]);
@@ -359,8 +359,9 @@ async fn transcribe(jail: &Jail, p: &Paths, model: &std::path::Path, wav: &std::
         },
         ..Default::default()
     };
+    let bin_name = p.whisper_bin.file_name().context("whisper bin name")?.to_string_lossy().into_owned();
     let argv: Vec<String> = vec![
-        "/stt/bin/whisper-cli".into(),
+        format!("/stt/bin/{bin_name}"),
         "-m".into(), "/stt/model.bin".into(),
         "-f".into(), "/stt/in/u.wav".into(),
         "-l".into(), "en".into(),
@@ -398,13 +399,14 @@ fn strip_annotations(s: &str) -> String {
 // ------------------------------------------------------------------ TTS
 
 pub(crate) struct Speaker {
-    piper: wang_jail::run::Running,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+    writer: tokio::task::JoinHandle<()>,
     player: tokio::process::Child,
     copy: tokio::task::JoinHandle<()>,
 }
 
 impl Speaker {
-    pub(crate) fn start(p: &Paths) -> Result<Self> {
+    pub(crate) async fn start(p: &Paths) -> Result<Self> {
         let jail = Jail::new()?;
         let json_path = p.voice_onnx.with_extension("onnx.json");
         let mut binds = vec![
@@ -437,12 +439,25 @@ impl Speaker {
         ];
 
         let rate = piper_rate(p);
-        let rt = tokio::runtime::Handle::current();
-        let mut piper = rt.block_on(jail.spawn_piped(&policy, &argv))?;
+        let mut piper = jail.spawn_piped(&policy, &argv).await?;
 
         let piper_stdout = piper.stdout.take();
+        let mut piper_stdin = piper.stdin.take();
         let mut player = player(rate)?;
         let player_stdin = player.stdin.take();
+
+        // Channel: say() → writer task → piper stdin (avoids block_on in async context).
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let writer = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            while let Some(line) = rx.recv().await {
+                if let Some(ref mut s) = piper_stdin {
+                    let _ = s.write_all(line.as_bytes()).await;
+                }
+            }
+            // Channel closed: drop stdin to signal EOF to piper.
+            drop(piper_stdin);
+        });
 
         let copy = tokio::spawn(async move {
             if let (Some(mut src), Some(mut dst)) = (piper_stdout, player_stdin) {
@@ -452,30 +467,24 @@ impl Speaker {
             }
         });
 
-        Ok(Self { piper, player, copy })
+        Ok(Self { tx, writer, player, copy })
     }
 
     pub(crate) fn say(&mut self, text: &str) {
-        if let Some(stdin) = self.piper.stdin.as_mut() {
-            use tokio::io::AsyncWriteExt;
-            let line = format!("{}\n", text.replace('\n', " "));
-            // Fire-and-forget: piper drains stdin as it goes; small writes won't block.
-            let rt = tokio::runtime::Handle::current();
-            let bytes = line.into_bytes();
-            let _ = rt.block_on(stdin.write_all(&bytes));
-        }
+        let line = format!("{}\n", text.replace('\n', " "));
+        let _ = self.tx.send(line);
     }
 
-    pub(crate) async fn finish(mut self) {
-        drop(self.piper.stdin.take());
-        let _ = self.piper.stop().await;
+    pub(crate) async fn finish(self) {
+        drop(self.tx);  // signals writer to close piper stdin
+        let _ = self.writer.await;
         let _ = self.copy.await;
-        let _ = self.player.wait().await;
+        let _ = self.player.wait_with_output().await;
     }
 }
 
 fn player(rate: u32) -> Result<tokio::process::Child> {
-    let has_pw = std::process::Command::new("which").arg("pw-play").output().map(|o| o.status.success()).unwrap_or(false);
+    let has_pw = crate::setup::which("pw-play").is_some();
     let mut cmd = if has_pw {
         let mut c = tokio::process::Command::new("pw-play");
         c.args(["--rate", &rate.to_string(), "--channels", "1", "--format", "s16", "-"]);
