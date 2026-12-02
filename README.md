@@ -1,5 +1,5 @@
 # wang
-I have been requested to publish the project so everyone can try 
+Only available on Linux
 
 
 
