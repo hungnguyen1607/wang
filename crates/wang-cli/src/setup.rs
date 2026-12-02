@@ -138,6 +138,16 @@ pub async fn doctor(cfg: &Config) -> Vec<Check> {
         (true, n) => add("phone", Level::Ok, format!("Telegram bot, {n} paired account(s)"), None),
         (false, _) => add("phone", Level::Off, "Telegram not set up".into(), Some("wang setup phone")),
     }
+    if cfg.ntfy.topic.trim().is_empty() {
+        add("ntfy", Level::Off, "no push notifications".into(), Some("add [ntfy] topic to config.toml"));
+    } else {
+        add("ntfy", Level::Ok, "ntfy topic configured".into(), None);
+    }
+    if cfg.orchestration.approve_plan {
+        add("orchestration", Level::Ok, "plan approval on".into(), None);
+    } else {
+        add("orchestration", Level::Off, "autonomous tasks run without showing the plan first".into(), Some("set approve_plan = true in config.toml"));
+    }
     if which("systemctl").is_some() {
         let (ok, detail, fix) = crate::phone::always_on_status();
         add("always on", if ok { Level::Ok } else { Level::Off }, detail, fix.as_deref());

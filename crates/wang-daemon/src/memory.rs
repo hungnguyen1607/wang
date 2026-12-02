@@ -76,6 +76,35 @@ impl Memory {
         Ok(format!("remembered: {fact}"))
     }
 
+    /// Remove the `n`th fact (1-based index, matching `facts()`).
+    pub fn remove(&self, n: usize) -> Result<()> {
+        let _g = crate::lock(&self.lock);
+        if n == 0 {
+            bail!("fact numbers start at 1");
+        }
+        let raw = std::fs::read_to_string(&self.path).unwrap_or_default();
+        let mut idx = 0usize;
+        let mut found = false;
+        let mut kept = Vec::new();
+        for line in raw.lines() {
+            let is_fact = line.trim_start().strip_prefix("- ").is_some_and(|f| !f.trim().is_empty());
+            if is_fact {
+                idx += 1;
+                if idx == n {
+                    found = true;
+                    continue;
+                }
+            }
+            kept.push(line);
+        }
+        if !found {
+            bail!("no fact #{n} (have {idx})");
+        }
+        let out = if kept.is_empty() { String::new() } else { kept.join("\n") + "\n" };
+        std::fs::write(&self.path, out).with_context(|| format!("writing {}", self.path.display()))?;
+        Ok(())
+    }
+
     /// BM25 over facts. Returns (score, fact), best first.
     pub fn search(&self, query: &str, k: usize) -> Vec<(f64, String)> {
         let facts = self.facts();
@@ -167,5 +196,25 @@ mod tests {
         v.sort_by(|a, b| b.0.total_cmp(&a.0));
         // total_cmp places NaN after +inf; in descending order the first finite is 1.0
         assert!(v.iter().find(|(s, _)| s.is_finite()).map(|(s, _)| *s) == Some(1.0));
+    }
+
+    #[test]
+    fn remove_by_index() {
+        let (m, p) = mem();
+        m.add("first fact", "2026-11-07").unwrap();
+        m.add("second fact", "2026-11-07").unwrap();
+        m.add("third fact", "2026-11-07").unwrap();
+        assert!(m.remove(0).is_err());
+        assert!(m.remove(4).is_err());
+        m.remove(2).unwrap();
+        let facts = m.facts();
+        assert_eq!(facts.len(), 2);
+        assert!(facts[0].starts_with("first fact"));
+        assert!(facts[1].starts_with("third fact"));
+        assert!(std::fs::read_to_string(&p).unwrap().starts_with("# wang memory"));
+        m.remove(1).unwrap();
+        m.remove(1).unwrap();
+        assert!(m.facts().is_empty());
+        std::fs::remove_file(p).ok();
     }
 }

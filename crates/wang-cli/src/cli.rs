@@ -175,10 +175,10 @@ pub(crate) enum Cmd {
     Approve { id: String },
     /// Deny a pending privileged action
     Deny { id: String },
-    /// Long-term memory: list facts, or add one
+    /// Long-term memory: list, add, remove or search facts
     Memory {
-        /// Fact to add (omit to list)
-        fact: Vec<String>,
+        #[command(subcommand)]
+        action: Option<MemoryAction>,
     },
     /// Manage the systemd user service
     Service {
@@ -222,6 +222,8 @@ pub(crate) enum ScheduleAction {
     },
     /// Scheduled tasks, next run and last result
     List,
+    /// Run a scheduled task immediately (daemon must be running)
+    Run { id: i64 },
     /// Stop one
     Rm { id: i64 },
 }
@@ -303,6 +305,8 @@ pub(crate) enum StatsPeriod {
 
 #[derive(Subcommand)]
 pub(crate) enum NotifyAction {
+    /// Show configured notifiers (no network call)
+    Status,
     /// Send a test notification to the configured ntfy topic
     Test,
 }
@@ -314,7 +318,55 @@ pub(crate) enum Verdict {
 }
 
 #[derive(Subcommand)]
+pub(crate) enum MemoryAction {
+    /// List all saved facts
+    List,
+    /// Save a new fact
+    Add {
+        #[arg(required = true)]
+        fact: Vec<String>,
+    },
+    /// Remove the nth fact (1-based, see `wang memory list`)
+    Rm { n: usize },
+    /// Search saved facts
+    Search {
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 pub(crate) enum ServiceAction {
     /// Write ~/.config/systemd/user/wang.service (doesn't start it)
     Install,
+    /// Start the systemd user service
+    Start,
+    /// Stop the systemd user service
+    Stop,
+    /// Show whether the service is running (+ PID) or stopped
+    Status,
+    /// Stop, disable and remove ~/.config/systemd/user/wang.service
+    Uninstall,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_parses_subcommands() {
+        Cli::command().debug_assert();
+        assert!(matches!(Cli::try_parse_from(["wang", "service", "start"]).unwrap().cmd, Some(Cmd::Service { action: ServiceAction::Start })));
+        assert!(matches!(Cli::try_parse_from(["wang", "service", "stop"]).unwrap().cmd, Some(Cmd::Service { action: ServiceAction::Stop })));
+        assert!(matches!(Cli::try_parse_from(["wang", "service", "status"]).unwrap().cmd, Some(Cmd::Service { action: ServiceAction::Status })));
+        assert!(matches!(Cli::try_parse_from(["wang", "service", "uninstall"]).unwrap().cmd, Some(Cmd::Service { action: ServiceAction::Uninstall })));
+        assert!(matches!(Cli::try_parse_from(["wang", "memory"]).unwrap().cmd, Some(Cmd::Memory { action: None })));
+        assert!(matches!(Cli::try_parse_from(["wang", "memory", "list"]).unwrap().cmd, Some(Cmd::Memory { action: Some(MemoryAction::List) })));
+        assert!(matches!(Cli::try_parse_from(["wang", "memory", "add", "test fact"]).unwrap().cmd, Some(Cmd::Memory { action: Some(MemoryAction::Add { .. }) })));
+        assert!(matches!(Cli::try_parse_from(["wang", "memory", "rm", "1"]).unwrap().cmd, Some(Cmd::Memory { action: Some(MemoryAction::Rm { n: 1 }) })));
+        assert!(matches!(Cli::try_parse_from(["wang", "memory", "search", "test"]).unwrap().cmd, Some(Cmd::Memory { action: Some(MemoryAction::Search { .. }) })));
+        assert!(matches!(Cli::try_parse_from(["wang", "schedule", "run", "2"]).unwrap().cmd, Some(Cmd::Schedule { action: ScheduleAction::Run { id: 2 } })));
+        assert!(matches!(Cli::try_parse_from(["wang", "notify", "status"]).unwrap().cmd, Some(Cmd::Notify { action: NotifyAction::Status })));
+    }
 }

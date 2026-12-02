@@ -108,6 +108,11 @@ async fn main() -> Result<()> {
                     println!("Results go to your alerts (ntfy / Telegram) and `wang schedule list`. The daemon must be running.");
                 }
                 ScheduleAction::List => print!("{}", wang_daemon::schedule::render(&store.list(None)?)),
+                ScheduleAction::Run { id } => {
+                    let s = store.get(id)?.with_context(|| format!("no schedule #{id}"))?;
+                    drop(store);
+                    chat::chat(s.task, "cli".into(), false).await?;
+                }
                 ScheduleAction::Rm { id } => {
                     if !store.remove(id, None)? {
                         bail!("no schedule #{id}");
@@ -141,22 +146,44 @@ async fn main() -> Result<()> {
             let cfg = Config::load(&cfg_path)?;
             browse::browse(&cfg, &urls, part, stats).await
         }
-        Cmd::Notify { action: NotifyAction::Test } => {
-            use wang_daemon::notify::{Notice, Notify, Ntfy};
+        Cmd::Notify { action } => {
             config::load_env();
             let cfg = Config::load(&cfg_path)?;
-            let n = Ntfy::from_config(&cfg.ntfy)?
-                .context("no ntfy topic configured: set [ntfy] topic in ~/.config/wang/config.toml")?;
-            n.send(&Notice {
-                title: "wang test".into(),
-                message: "If you can read this, wang alerts work.".into(),
-                priority: 3,
-                tags: vec!["white_check_mark".into()],
-                approval_id: None,
-            })
-            .await?;
-            println!("sent a test notification to {}", n.describe());
-            Ok(())
+            match action {
+                NotifyAction::Status => {
+                    let topic = cfg.ntfy.topic.trim();
+                    if topic.is_empty() {
+                        println!("ntfy: not configured");
+                    } else {
+                        println!("ntfy: {topic} on {}", cfg.ntfy.server.trim_end_matches('/'));
+                    }
+                    let has_token = std::env::var("TELEGRAM_BOT_TOKEN").is_ok_and(|t| !t.trim().is_empty());
+                    let n = cfg.telegram.allowed_user_ids.len();
+                    if !has_token {
+                        println!("Telegram: not configured");
+                    } else if !cfg.telegram.alerts {
+                        println!("Telegram: alerts disabled ({n} paired account(s))");
+                    } else {
+                        println!("Telegram: bot configured, {n} paired account(s)");
+                    }
+                    Ok(())
+                }
+                NotifyAction::Test => {
+                    use wang_daemon::notify::{Notice, Notify, Ntfy};
+                    let n = Ntfy::from_config(&cfg.ntfy)?
+                        .context("no ntfy topic configured: set [ntfy] topic in ~/.config/wang/config.toml")?;
+                    n.send(&Notice {
+                        title: "wang test".into(),
+                        message: "If you can read this, wang alerts work.".into(),
+                        priority: 3,
+                        tags: vec!["white_check_mark".into()],
+                        approval_id: None,
+                    })
+                    .await?;
+                    println!("sent a test notification to {}", n.describe());
+                    Ok(())
+                }
+            }
         }
         Cmd::Trace { task } => {
             let tracer = Tracer::open(&config::db_path())?;
@@ -170,7 +197,7 @@ async fn main() -> Result<()> {
         Cmd::Rate { verdict, task } => init::rate(task, matches!(verdict, Verdict::Good)).map(|id| {
             println!("task #{id} rated {}", if matches!(verdict, Verdict::Good) { "👍" } else { "👎" });
         }),
-        Cmd::Service { action: ServiceAction::Install } => service::service_install(),
+        Cmd::Service { action } => service::service_cmd(action),
         Cmd::Voice { action, wake, session, new } => {
             config::load_env();
             let cfg = Config::load(&cfg_path)?;
@@ -230,17 +257,34 @@ async fn main() -> Result<()> {
         }
         Cmd::Approve { id } => chat::send_approval(&id, true).await.map(|_| println!("approved")),
         Cmd::Deny { id } => chat::send_approval(&id, false).await.map(|_| println!("denied")),
-        Cmd::Memory { fact } => {
+        Cmd::Memory { action } => {
             let m = wang_daemon::memory::Memory::new(config::memory_path());
-            if fact.is_empty() {
-                let facts = m.facts();
-                println!("{} ({} facts)", m.path().display(), facts.len());
-                for f in facts {
-                    println!("- {f}");
+            match action.unwrap_or(MemoryAction::List) {
+                MemoryAction::List => {
+                    let facts = m.facts();
+                    println!("{} ({} facts)", m.path().display(), facts.len());
+                    for (i, f) in facts.iter().enumerate() {
+                        println!("{:>3}. {f}", i + 1);
+                    }
                 }
-            } else {
-                let date = chrono::Local::now().format("%Y-%m-%d").to_string();
-                println!("{}", m.add(&fact.join(" "), &date)?);
+                MemoryAction::Add { fact } => {
+                    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    println!("{}", m.add(&fact.join(" "), &date)?);
+                }
+                MemoryAction::Rm { n } => {
+                    m.remove(n)?;
+                    println!("removed fact #{n}");
+                }
+                MemoryAction::Search { query } => {
+                    let hits = m.search(&query.join(" "), 10);
+                    if hits.is_empty() {
+                        println!("no matching facts");
+                    } else {
+                        for (_, f) in hits {
+                            println!("- {f}");
+                        }
+                    }
+                }
             }
             Ok(())
         }

@@ -33,7 +33,7 @@ pub fn system_prompt(p: &Persona) -> String {
     let mut s = format!(
         "You are {}, a personal assistant running as a daemon on the user's own Linux laptop. \
 The user talks to you from a terminal, from their phone (Telegram) or by voice. \
-You act on the laptop with the tools you're given; everything they run is sandboxed.\n",
+You can act on the laptop with a set of sandboxed tools: shell, read_file, web_fetch, and others depending on what's configured.\n",
         p.name
     );
     if !p.user_name.is_empty() {

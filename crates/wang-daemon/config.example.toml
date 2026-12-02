@@ -79,7 +79,7 @@ memory = "3G"
 [orchestration]                          # multi-part tasks: planner → worker agents per step → checker → answer
 enabled = true                           # `/plan <task>` always plans
 max_parallel = 2                         # worker agents at once
-approve_plan = false                     # true = show the plan and wait for your OK first
+# approve_plan = false                   # true = wang shows its plan and waits for your OK before long autonomous tasks
 
 [mcp]                                    # `wang mcp` for Claude Code / Claude Desktop
 allow_privileged = false                 # true = shell may write/use the network, approved only by Claude's prompt

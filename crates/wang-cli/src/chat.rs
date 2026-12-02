@@ -165,7 +165,7 @@ pub(crate) async fn chat(message: String, session: String, new: bool) -> Result<
         return Ok(());
     }
 
-    eprintln!("{}", p.dim("wang chat — /new  /good  /bad  /trace  /cost  /quit · force a workflow: /research /code /quick /general /plan <message>"));
+    eprintln!("{}", p.dim("wang chat — /new  /good  /bad  /trace  /cost  /memory  /quit · force a workflow: /research /code /quick /general /plan <message>"));
     let mut last_task: Option<i64> = None;
     loop {
         eprint!("> ");
@@ -189,6 +189,16 @@ pub(crate) async fn chat(message: String, session: String, new: bool) -> Result<
                 None => eprintln!("no task yet"),
             },
             "/cost" => println!("{}", Ledger::open(&config::db_path())?.summary(1, "today")?.short()),
+            "/memory" => {
+                let facts = wang_daemon::memory::Memory::new(config::memory_path()).facts();
+                if facts.is_empty() {
+                    println!("(no saved facts)");
+                } else {
+                    for (i, f) in facts.iter().enumerate() {
+                        println!("{:>3}. {f}", i + 1);
+                    }
+                }
+            }
             _ if line.starts_with('/')
                 && wang_daemon::workflow::Workflow::from_name(line[1..].split_whitespace().next().unwrap_or("")).is_none() =>
             {
